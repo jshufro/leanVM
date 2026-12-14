@@ -104,9 +104,22 @@ pub(crate) struct Tree {
 #[cfg(feature = "std")]
 impl Tree {
     pub(crate) fn build(pp: &PublicParam, seed: &SecretKey, leaves: RangeInclusive<LeafIndex>) -> Self {
-        let cached = (above(*leaves.start(), CACHED_LEVEL)..=above(*leaves.end(), CACHED_LEVEL))
-            .map(|j| subtree(pp, seed, &subtree_leaves(&leaves, j << CACHED_LEVEL))[CACHED_LEVEL][0])
-            .collect();
+        let (first, last) = (above(*leaves.start(), CACHED_LEVEL), above(*leaves.end(), CACHED_LEVEL));
+        let root = |j: u32| subtree(pp, seed, &subtree_leaves(&leaves, j << CACHED_LEVEL))[CACHED_LEVEL][0];
+        let mut cached = vec![[0; N]; (last - first) as usize + 1];
+        // The subtrees are independent: one contiguous run of them per thread.
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let per = cached.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            for (t, run) in cached.chunks_mut(per).enumerate() {
+                let start = first + (t * per) as u32;
+                s.spawn(move || {
+                    for (j, node) in (start..).zip(run) {
+                        *node = root(j);
+                    }
+                });
+            }
+        });
         Self::over(pp, seed, leaves, cached)
     }
 
